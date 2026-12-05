@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="it"><head><meta charset="utf-8"><title>Regia grezza</title>
+<style>html,body{margin:0;background:#000}canvas{display:block}</style></head>
+<body><canvas id="c"></canvas>
+<script type="module">
+// ?t=1,5,9  -> fotogrammi di prova e tavola;  ?film=1  -> tutti i fotogrammi in /uscita
+import { Motore } from './lib/motore.js';
+import { prepara, DURATA, FPS, INIZIO_BRANO } from './regia.js';
+const q = new URLSearchParams(location.search);
+const invia = (url, corpo) => fetch(url, { method: 'POST', body: corpo });
+const nota = t => invia('/file?nome=avanzamento.txt', t);
+try {
+  // ?q=1: prova di qualità a 1080p, quattro campioni per fotogramma (bordi puliti e leggera scia di movimento)
+  const Q = !!q.get('q'), DA = Number(q.get('da')) || 0, LARGO = Q ? 1920 : 640, ALTO = Q ? 1080 : 360, CAMPIONI = Q ? 4 : 1, canvas = document.getElementById('c'), M = new Motore(canvas, LARGO, ALTO, 2);
+  const somma = document.createElement('canvas'); somma.width = LARGO; somma.height = ALTO; const sx = somma.getContext('2d');
+  const t0 = performance.now(), registro = [];
+  const { scena, conti } = prepara(M, v => registro.push(v));
+  const costruzione = (performance.now() - t0) / 1000;
+  const blob = () => new Promise(r => (Q ? somma : canvas).toBlob(r, 'image/jpeg', Q ? .96 : .92));
+  const tempi = q.get('film') ? Array.from({ length: (Number(q.get('s')) || DURATA) * FPS }, (_, i) => i / FPS) : q.get('t').split(',').map(Number);
+  const tavola = document.createElement('canvas'), col = 4; tavola.width = col * 480; tavola.height = Math.ceil(tempi.length / col) * 270;
+  const x = tavola.getContext('2d');
+  const inizio = performance.now(); let massimo = 0, bruciati = 0, campioni = 0; const prove = [];
+  const px = new Uint8Array(LARGO * ALTO * 4);
+  for (let i = DA; i < tempi.length; i++) {
+    const T = tempi[i], a = performance.now(); let cam, d;
+    const OTTURATORE = .36 / FPS; let n = CAMPIONI;
+    if (Q) { const p = scena(Math.max(0, T - OTTURATORE / 2)), s = scena(T + OTTURATORE / 2), dir = c => { const v = c.at.map((x, k) => x - c.eye[k]), l = Math.hypot(...v); return [v.map(x => x / l), l]; };
+      const [a, d1] = dir(p), [b] = dir(s), giro = Math.hypot(...a.map((x, k) => x - b[k])), spost = Math.hypot(...p.eye.map((x, k) => (s.eye[k] - x) - (s.at[k] - p.at[k]))) / d1;
+      n = Math.max(4, Math.min(10, Math.ceil((giro + spost) * LARGO / (2 * Math.tan(p.hfov * Math.PI / 360)) / 1.6))); }
+    const radice = (i, b) => { let f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b); } return r; };
+    for (let k = 0; k < n; k++) {
+      cam = scena(Math.max(0, T + (n > 1 ? (k / (n - 1) - .5) * OTTURATORE : 0)));
+      if (n > 1) cam.scarto = [radice(k + 1, 2) - .5, radice(k + 1, 3) - .5];
+      d = M.fotogramma(cam, i * 16 + k);
+      if (Q) { sx.globalAlpha = 1 / (k + 1); sx.drawImage(canvas, 0, 0); }
+    }
+    const s = (performance.now() - a) / 1000; massimo = Math.max(massimo, s);
+    if (!q.get('film') || i % 48 === 0) { M.gl.readPixels(0, 0, LARGO, ALTO, M.gl.RGBA, M.gl.UNSIGNED_BYTE, px); let n = 0; for (let k = 0; k < px.length; k += 4) if (px[k] > 250 && px[k + 1] > 250 && px[k + 2] > 250) n++;
+      const quota = n / (LARGO * ALTO) * 100; if (cam.lampo < .05) { bruciati = Math.max(bruciati, quota); campioni++; } prove.push([+T.toFixed(2), +quota.toFixed(2), +s.toFixed(2), d.voxel]); }
+    const b = await blob();
+    if (q.get('film')) { await invia(`/file?nome=f${String(i).padStart(5, '0')}.jpg`, b); if (i % 120 === 0) await nota(`${i}/${tempi.length} ${((performance.now() - inizio) / 1000).toFixed(0)} s`); }
+    else { const img = await createImageBitmap(b), cx = (i % col) * 480, cy = Math.floor(i / col) * 270; x.drawImage(img, cx, cy, 480, 270);
+      x.fillStyle = '#000a'; x.fillRect(cx, cy, 120, 22); x.fillStyle = '#ffb35c'; x.font = '14px sans-serif'; x.fillText(`${T} s · ${(INIZIO_BRANO + T).toFixed(1)}`, cx + 6, cy + 16);
+      if (q.get('pieni')) await invia(`/file?nome=p${T}.jpg`, b); }
+  }
+  if (!q.get('film')) await invia('/file?nome=tavola.jpg', await new Promise(r => tavola.toBlob(r, 'image/jpeg', .9)));
+  await invia('/fine', JSON.stringify({ scheda: M.scheda(), costruzione: +costruzione.toFixed(1), secondi: +((performance.now() - inizio) / 1000).toFixed(1), massimo: +massimo.toFixed(2), bruciatiMax: +bruciati.toFixed(2), campioni, conti: q.get('film') ? conti : undefined, prove: q.get('film') ? undefined : prove }));
+} catch (e) { await invia('/fine', JSON.stringify({ errore: e.message + '\n' + e.stack })); }
+</script></body></html>

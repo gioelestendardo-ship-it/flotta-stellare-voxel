@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="it"><head><meta charset="utf-8"><title>Controlli</title></head><body><canvas id="c"></canvas>
+<script type="module">
+// Collisioni di cinepresa e Starship contro scafo, ingresso e sala; sincronia; velocità; grandezza dei cubi a schermo.
+import { Motore } from './lib/motore.js';
+import { prepara, DURATA, FPS, EVENTI } from './regia.js';
+import { distanza } from './lib/collisioni.js';
+const invia = (u, c) => fetch(u, { method: 'POST', body: c });
+try {
+  const M = new Motore(document.getElementById('c'), 64, 36, 1), { scena, statici, mobili } = prepara(M);
+  const urti = {}, nota = (chi, T, d, soglia) => { if (d >= soglia) return; const u = urti[chi] ||= { istanti: 0, da: T, a: T, min: 1e9 }; u.istanti++; u.a = T; u.min = Math.min(u.min, +d.toFixed(1)); };
+  const vicini = (p, sala, raggio) => Math.min(...statici.filter(s => !!s.sala === sala).map(s => distanza(s, p, raggio)));
+  let prima = null; const salti = [];
+  for (let i = 0; i < DURATA * 10; i++) {
+    const T = i / 10, cam = scena(T), sala = T >= EVENTI.entraSala && T < EVENTI.esceSala;
+    nota('cinepresa', T, vicini(cam.eye, sala, 14), 6);
+    if (!sala) {
+      const asse = (v, da, a, nome, finoA) => { if (v.o.nascosto || T > finoA) return; for (let y = da; y <= a; y += 12) nota(nome, T, vicini([0, 1, 2].map(k => v.o.pos[k] + v.o.assi[1][k] * y), false, 14), 6); };
+      asse(mobili.E, 0, 120, 'starshipUnita', 99); asse(mobili.EB, 4, 72, 'booster', 53.6); asse(mobili.EN, 76, 118, 'nave', 53.8);
+    }
+    const d = Math.hypot(cam.eye[0] - cam.at[0], cam.eye[1] - cam.at[1], cam.eye[2] - cam.at[2]);
+    if (prima && prima.sala === sala && ![EVENTI.esceSala].some(t => Math.abs(T - t - .4) < 1)) { const passo = Math.hypot(...cam.eye.map((v, k) => v - prima.eye[k])) / d; if (passo > .35) salti.push([T, +passo.toFixed(2)]); }
+    prima = { eye: cam.eye, sala };
+  }
+  await invia('/fine', JSON.stringify({ urti, bruschi: salti.slice(0, 30), nBruschi: salti.length }));
+} catch (e) { await invia('/fine', JSON.stringify({ errore: e.message + '\n' + e.stack })); }
+</script></body></html>

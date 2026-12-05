@@ -1,0 +1,13 @@
+{
+  "slug": "flotta-stellare-voxel",
+  "model": "Claude Sonnet 5.5",
+  "harness": "Claude Code",
+  "effort": "medium-high",
+  "stack": "voxel, WebGL2, no libraries",
+  "date": "2026-12-05",
+  "build_minutes": null,
+  "tokens": null,
+  "estimated_cost": null,
+  "gpu": null,
+  "prompt_sha256": "065bc6dce914a8fe239b5c7a4e10f29b620f28e75f5041bba0f6354bd02b23f5"
+}

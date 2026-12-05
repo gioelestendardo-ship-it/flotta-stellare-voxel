@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="it"><head><meta charset="utf-8"><title>Montaggio anteprima</title></head>
+<body style="margin:0;background:#000"><canvas id="c"></canvas>
+<script type="module">
+// Registra i fotogrammi con il brano (solo musica, volume invariato) in un file video, usando il registratore di Edge: nessun programma da scaricare.
+import { DURATA, FPS, INIZIO_BRANO } from './regia.js';
+const invia = (u, c) => fetch(u, { method: 'POST', body: c });
+try {
+  // ?s=10: solo i primi secondi, a piena risoluzione e senza il tempo impresso
+  // ?trailer=1: film intero a 1080p, senza tempo impresso
+  const par = new URLSearchParams(location.search), secondi = Number(par.get('s')) || 0, prova = secondi || (par.get('trailer') ? DURATA : 0), LUNGO = secondi || DURATA;
+  const canvas = document.getElementById('c'), x = canvas.getContext('2d'), N = LUNGO * FPS;
+  // MOTIVAZIONE: la lettura dal disco (circa 70 ms a fotogramma a 1080p) non sta nel tempo reale: i file compressi si caricano tutti prima, si decodificano poco prima di servire
+  const leggi = async i => { const r = await fetch(`/uscita/f${String(i).padStart(5, '0')}.jpg`); if (!r.ok) throw new Error('manca il fotogramma ' + i); return r.blob(); };
+  const blob = [];
+  for (let i = 0; i < N; i += 12) blob.push(...await Promise.all(Array.from({ length: Math.min(12, N - i) }, (_, k) => leggi(i + k))));
+  const primo = await createImageBitmap(blob[0]); canvas.width = primo.width; canvas.height = primo.height; primo.close();
+  const pronte = new Map(); let chiesta = 0;
+  const anticipa = i => { while (chiesta < Math.min(N, i + (prova ? 72 : 40))) { const k = chiesta++; createImageBitmap(blob[k]).then(b => pronte.set(k, b)); } };
+  anticipa(0); while (pronte.size < Math.min(N, prova ? 66 : 30)) await new Promise(r => setTimeout(r, 20));
+  const ac = new AudioContext({ sampleRate: 48000 });
+  const brano = await ac.decodeAudioData(await (await fetch('/uscita/brano.mp3')).arrayBuffer());
+  const sorgente = ac.createBufferSource(); sorgente.buffer = brano; const uscita = ac.createMediaStreamDestination(), volume = ac.createGain(); sorgente.connect(volume); volume.connect(uscita);
+  const tempo = s => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
+  let ultimo = -1, disegnati = 0;
+  const disegna = i => { const b = pronte.get(i); if (!b) return false; x.drawImage(b, 0, 0);
+    if (!prova) { x.fillStyle = '#0009'; x.fillRect(6, 340, 178, 16); x.fillStyle = '#ffb35c'; x.font = '11px Consolas, monospace'; x.fillText(`film ${tempo(i / FPS)}  brano ${tempo(INIZIO_BRANO + i / FPS)}`, 10, 352); }
+    for (const k of pronte.keys()) if (k < i) { pronte.get(k).close(); pronte.delete(k); }
+    return true; };
+  disegna(0);
+  const flusso = new MediaStream([...canvas.captureStream(FPS).getVideoTracks(), ...uscita.stream.getAudioTracks()]);
+  const tipo = ['video/mp4;codecs=avc1.640028,mp4a.40.2', 'video/mp4;codecs=avc1,mp4a', 'video/mp4', 'video/webm;codecs=vp9,opus'].find(t => MediaRecorder.isTypeSupported(t));
+  const reg = new MediaRecorder(flusso, { mimeType: tipo, videoBitsPerSecond: secondi ? 24e6 : prova ? 18e6 : 3.5e6, audioBitsPerSecond: 192000 }), parti = [];
+  reg.ondataavailable = e => e.data.size && parti.push(e.data);
+  const finito = new Promise(r => reg.onstop = r);
+  await ac.resume();
+  // MOTIVAZIONE: la scheda audio impiega quasi un secondo ad avviarsi; registrare prima lascerebbe in testa un secondo fermo e muto.
+  while (ac.currentTime < .5) await new Promise(r => setTimeout(r, 20));
+  const partito = new Promise(r => reg.onstart = r); reg.start(1000); partito.catch(() => {});
+  const t0 = ac.currentTime + .05; sorgente.start(t0, INIZIO_BRANO, LUNGO);
+  // volume invariato per tutto il film; solo la chiusura finale sfuma insieme all'immagine, per non troncare il brano di netto
+  if (LUNGO === DURATA) { volume.gain.setValueAtTime(1, t0 + LUNGO - 1.2); volume.gain.linearRampToValueAtTime(0, t0 + LUNGO - .02); }
+  await new Promise(fine => { const giro = () => { const T = ac.currentTime - t0; if (T >= LUNGO) return fine();
+    const i = Math.max(0, Math.min(N - 1, Math.floor(T * FPS))); anticipa(i); if (i !== ultimo && disegna(i)) { ultimo = i; disegnati++; }
+    setTimeout(giro, 4); }; giro(); });
+  reg.stop(); await finito;
+  const video = new Blob(parti, { type: tipo.split(';')[0] }), nome = 'regia.' + (tipo.startsWith('video/mp4') ? 'mp4' : 'webm');
+  await invia('/file?nome=' + nome, video);
+  await invia('/file?nome=montaggio.txt', `disegnati ${disegnati}/${N}`);
+  // controllo del file: si riapre, dura quanto deve e ha immagine in vari punti
+  const v = document.createElement('video'); v.muted = true; v.src = URL.createObjectURL(video);
+  await new Promise((r, no) => { v.onloadedmetadata = r; v.onerror = () => no(new Error('video illeggibile')); });
+  const salta = t => new Promise(r => { v.onseeked = r; v.currentTime = t; });
+  if (!isFinite(v.duration)) await salta(1e6);
+  const luci = []; const y = new OffscreenCanvas(160, 90).getContext('2d', { willReadFrequently: true });
+  for (const t of [.04, .15, .35, .55, .75, .95].map(k => k * LUNGO)) { await salta(t); y.drawImage(v, 0, 0, 160, 90); const d = y.getImageData(0, 0, 160, 90).data; let s = 0; for (let k = 0; k < d.length; k += 4) s += d[k] + d[k + 1] + d[k + 2]; luci.push(+(s / (d.length * .75)).toFixed(1)); }
+  await invia('/fine', JSON.stringify({ nome, tipo, MB: +(video.size / 1e6).toFixed(1), durata: +v.duration.toFixed(2), larghezza: v.videoWidth, disegnati, attesi: N, luci }));
+} catch (e) { await invia('/fine', JSON.stringify({ errore: e.message + '\n' + e.stack })); }
+</script></body></html>

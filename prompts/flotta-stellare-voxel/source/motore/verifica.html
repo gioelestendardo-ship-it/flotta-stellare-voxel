@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="it"><head><meta charset="utf-8"><title>Verifica video</title></head><body>
+<script type="module">
+// Giudice del video finito: musica allineata e a volume invariato, stacchi non voluti fra fotogrammi, tavola presa dal file.
+import { DURATA as TUTTA, FPS, INIZIO_BRANO } from './regia.js';
+const DURATA = Number(new URLSearchParams(location.search).get('s')) || TUTTA;
+const invia = (u, c) => fetch(u, { method: 'POST', body: c });
+try {
+  const leggi = async f => new OfflineAudioContext(1, 48000, 48000).decodeAudioData(await (await fetch('/uscita/' + f)).arrayBuffer());
+  const inviluppo = (a, da, durata, passo) => { const L = a.getChannelData(0), R = a.numberOfChannels > 1 ? a.getChannelData(1) : L, sr = a.sampleRate, out = [];
+    for (let i = 0; i < Math.floor(durata / passo); i++) { let s = 0; const i0 = Math.floor((da + i * passo) * sr), n = Math.floor(passo * sr); for (let k = i0; k < i0 + n; k++) { const m = ((L[k] || 0) + (R[k] || 0)) / 2; s += m * m; } out.push(10 * Math.log10(s / n + 1e-10)); } return out; };
+  const video = await leggi('regia.mp4'), brano = await leggi('brano.mp3');
+  const rif = inviluppo(brano, INIZIO_BRANO, DURATA - 2, .05);
+  let meglio = [0, 1e9]; for (let r = -.3; r <= 1.2; r += .01) { const v = inviluppo(video, Math.max(0, r), DURATA - 2, .05); let e = 0; for (let i = 20; i < rif.length; i++) e += Math.abs(v[i] - rif[i]); e /= rif.length - 20; if (e < meglio[1]) meglio = [+r.toFixed(2), e]; }
+  const a = inviluppo(video, meglio[0], DURATA - 1, 2), b = inviluppo(brano, INIZIO_BRANO, DURATA - 1, 2), scarto = a.map((x, i) => +(x - b[i]).toFixed(1));
+  // differenza media fra fotogrammi consecutivi
+  const y = new OffscreenCanvas(160, 90).getContext('2d', { willReadFrequently: true }); let prima = null; const diff = [];
+  for (let i = 0; i < DURATA * FPS; i++) { const im = await createImageBitmap(await (await fetch(`/uscita/f${String(i).padStart(5, '0')}.jpg`)).blob()); y.drawImage(im, 0, 0, 160, 90); im.close(); const d = y.getImageData(0, 0, 160, 90).data;
+    if (prima) { let s = 0; for (let k = 0; k < d.length; k += 4) s += Math.abs(d[k] - prima[k]) + Math.abs(d[k + 1] - prima[k + 1]) + Math.abs(d[k + 2] - prima[k + 2]); diff.push(s / (d.length * .75)); } prima = d; }
+  const picchi = []; for (let i = 3; i < diff.length - 3; i++) { const vicini = [diff[i - 3], diff[i - 2], diff[i + 2], diff[i + 3]].sort((p, q) => p - q), base = (vicini[1] + vicini[2]) / 2; if (diff[i] > 6 && diff[i] > base * 2.2) picchi.push([+((i + 1) / FPS).toFixed(2), +diff[i].toFixed(1), +base.toFixed(1)]); }
+  // tavola presa dal file video
+  const v = document.createElement('video'); v.muted = true; v.src = URL.createObjectURL(await (await fetch('/uscita/regia.mp4')).blob()); await new Promise(r => v.onloadedmetadata = r);
+  const c = new OffscreenCanvas(1600, 900), x = c.getContext('2d');
+  const istanti = DURATA < 20 ? Array.from({ length: 16 }, (_, i) => +(.5 + i * (DURATA - .7) / 15).toFixed(2)) : [3, 9, 15, 19.8, 23.3, 26, 33, 39, 44, 47.5, 51, 54, 57.2, 62, 69, 72];
+  for (let i = 0; i < istanti.length; i++) { await new Promise(r => { v.onseeked = r; v.currentTime = istanti[i] + meglio[0] * 0; }); x.drawImage(v, (i % 4) * 400, Math.floor(i / 4) * 225, 400, 225); }
+  await invia('/file?nome=tavola-video.jpg', await c.convertToBlob({ type: 'image/jpeg', quality: .9 }));
+  await invia('/fine', JSON.stringify({ ritardoAudio: meglio[0], erroreDB: +meglio[1].toFixed(2), durataAudio: +video.duration.toFixed(2), scartoVolume: [Math.min(...scarto), Math.max(...scarto)], scarto: scarto.join(' '), picchi: picchi.slice(0, 25), nPicchi: picchi.length }));
+} catch (e) { await invia('/fine', JSON.stringify({ errore: e.message + '\n' + e.stack })); }
+</script></body></html>
